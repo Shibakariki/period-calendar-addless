@@ -56,7 +56,11 @@ export async function recreateCyclesTable(): Promise<void> {
     await db.execAsync('ALTER TABLE cycles ADD COLUMN pain_types TEXT;');
     await db.execAsync('PRAGMA user_version = 3;');
   }
-  // Futur : if (version < 4) { ... }
+  if (version < 4) {
+    await db.execAsync(`CREATE TABLE IF NOT EXISTS profile (key TEXT PRIMARY KEY, value TEXT);`);
+    await db.execAsync('PRAGMA user_version = 4;');
+  }
+  // Futur : if (version < 5) { ... }
 
   return db;
 }
