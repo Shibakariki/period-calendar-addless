@@ -5,6 +5,8 @@ export type Cycle = {
   predictedCycleTime: number;
   isPredicted: boolean;
   notes: string | null;
+  flow: number | null;     // 1–5, null = not set
+  painTypes: string[] | null;
 };
 
 export type NewCycle = Omit<Cycle, 'id'>;

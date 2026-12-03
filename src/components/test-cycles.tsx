@@ -1,13 +1,13 @@
 // TODO:
 // - Notifications
-// - Add selection of date with another calendar in modal form
 // - Add logo and animated opening screen
 // - Add statistics and charts for cycle tracking
 
 import { ThemedView } from '@/components/themed-view';
 import { useTheme } from '@/hooks/use-theme';
+import { SymbolView } from 'expo-symbols';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Modal, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Calendar } from 'react-native-calendars';
 import { addCycleInDb, deleteCycleInDb, getAllCyclesInDb, resetCyclesInDb, updateCycleInDb } from '../db/cycles';
 import { getDb, recreateCyclesTable } from '../db/database';
@@ -22,16 +22,18 @@ const ERROR_COLOR = '#c0392b';
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 type Mark = { startingDay: boolean; endingDay: boolean; color: string };
-type FormState = { id: number | null; startDate: string; endDate: string; notes: string };
+type FormState = { id: number | null; startDate: string; endDate: string; notes: string; flow: number; painTypes: string[] };
 
-const EMPTY_FORM: FormState = { id: null, startDate: '', endDate: '', notes: '' };
+const EMPTY_FORM: FormState = { id: null, startDate: '', endDate: '', notes: '', flow: 0, painTypes: [] };
 
 // `predictedCycleTime` and `isPredicted` are legacy columns kept to avoid a schema migration.
-const makeCycle = (id: number, startDate: string, endDate: string | null, notes: string | null): Cycle => ({
+const makeCycle = (id: number, startDate: string, endDate: string | null, notes: string | null, flow: number | null = null, painTypes: string[] | null = null): Cycle => ({
   id,
   startDate,
   endDate,
   notes,
+  flow,
+  painTypes,
   predictedCycleTime: 0,
   isPredicted: false,
 });
@@ -102,6 +104,85 @@ const infoRowStyles = StyleSheet.create({
   label: { flex: 1 },
 });
 
+function FlowPicker({ value, onChange, activeColor }: { value: number; onChange: (v: number) => void; activeColor: string }) {
+  return (
+    <View style={flowPickerStyles.row}>
+      {[1, 2, 3, 4, 5].map(level => (
+        <Pressable
+          key={level}
+          onPress={() => onChange(value === level ? 0 : level)}
+          style={({ pressed }) => [flowPickerStyles.drop, pressed && flowPickerStyles.pressed]}
+          hitSlop={6}
+        >
+          <SymbolView
+            name={{ ios: value >= level ? 'drop.fill' : 'drop', android: 'water_drop', web: 'water_drop' }}
+            size={20+level*2}
+            tintColor={value >= level ? activeColor : '#c8c8d0'}
+          />
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
+const flowPickerStyles = StyleSheet.create({
+  row: { flexDirection: 'row', gap: 8, alignItems: 'center', paddingVertical: 4 },
+  drop: { padding: 4 },
+  pressed: { opacity: 0.5 },
+});
+
+const PAIN_TYPES: { id: string; label: string }[] = [
+  { id: 'cramps',            label: 'Cramps' },
+  { id: 'headache',          label: 'Headache' },
+  { id: 'back-pain',         label: 'Back pain' },
+  { id: 'bloating',          label: 'Bloating' },
+  { id: 'fatigue',           label: 'Fatigue' },
+  { id: 'breast-tenderness', label: 'Breast tenderness' },
+  { id: 'nausea',            label: 'Nausea' },
+  { id: 'mood-swings',       label: 'Mood swings' },
+];
+
+function PainChips({ value, onChange, activeColor, inactiveColor }: {
+  value: string[];
+  onChange: (v: string[]) => void;
+  activeColor: string;
+  inactiveColor: string;
+}) {
+  const toggle = (id: string) =>
+    onChange(value.includes(id) ? value.filter(v => v !== id) : [...value, id]);
+
+  return (
+    <View style={chipStyles.wrap}>
+      {PAIN_TYPES.map(({ id, label }) => {
+        const selected = value.includes(id);
+        return (
+          <Pressable
+            key={id}
+            onPress={() => toggle(id)}
+            style={({ pressed }) => [
+              chipStyles.chip,
+              selected
+                ? { backgroundColor: activeColor, borderColor: activeColor }
+                : { backgroundColor: 'transparent', borderColor: inactiveColor },
+              pressed && { opacity: 0.65 },
+            ]}
+          >
+            <Text style={[chipStyles.chipText, { color: selected ? '#fff' : inactiveColor }]}>
+              {label}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
+const chipStyles = StyleSheet.create({
+  wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingVertical: 4 },
+  chip: { borderWidth: 1.5, borderRadius: 20, paddingHorizontal: 12, paddingVertical: 6 },
+  chipText: { fontSize: 13, fontWeight: '500' },
+});
+
 export default function TestCycles() {
   const theme = useTheme();
   const [cycles, setCycles] = useState<Cycle[]>([]); // uniquement les vraies données de la base
@@ -109,6 +190,7 @@ export default function TestCycles() {
   const [modalVisible, setModalVisible] = useState(false);
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
   const [formError, setFormError] = useState<string | null>(null);
+  const [pickerTarget, setPickerTarget] = useState<'start' | 'end' | null>(null);
   const busy = useRef(false);
 
   const today = todayISO();
@@ -202,16 +284,22 @@ export default function TestCycles() {
   const openForm = (cycle: Cycle | null) => {
     setForm(
       cycle
-        ? { id: cycle.id, startDate: cycle.startDate, endDate: cycle.endDate ?? '', notes: cycle.notes ?? '' }
+        ? { id: cycle.id, startDate: cycle.startDate, endDate: cycle.endDate ?? '', notes: cycle.notes ?? '', flow: cycle.flow ?? 0, painTypes: cycle.painTypes ?? [] }
         : { ...EMPTY_FORM, startDate: selectedDate },
     );
     setFormError(null);
+    setPickerTarget(null);
     setModalVisible(true);
   };
 
   const updateForm = (patch: Partial<FormState>) => {
     setForm(f => ({ ...f, ...patch }));
     setFormError(null);
+  };
+
+  const onPickDate = (day: { dateString: string }) => {
+    updateForm(pickerTarget === 'start' ? { startDate: day.dateString } : { endDate: day.dateString });
+    setPickerTarget(null);
   };
 
   const saveForm = async () => {
@@ -224,7 +312,7 @@ export default function TestCycles() {
       return;
     }
 
-    const cycle = makeCycle(form.id ?? 0, startDate, endDate || null, form.notes.trim() || null);
+    const cycle = makeCycle(form.id ?? 0, startDate, endDate || null, form.notes.trim() || null, form.flow || null, form.painTypes.length ? form.painTypes : null);
     const saved = await write(
       () => (form.id === null ? addCycleInDb(cycle) : updateCycleInDb(cycle)),
       () => setFormError('The cycle could not be saved. Try again.'),
@@ -487,61 +575,126 @@ export default function TestCycles() {
         </ThemedView>
       </ScrollView>
 
-      <Modal visible={modalVisible} transparent animationType="fade" onRequestClose={() => setModalVisible(false)}>
+      <Modal visible={modalVisible} transparent animationType="fade" onRequestClose={() => { setPickerTarget(null); setModalVisible(false); }}>
         <View style={styles.overlay}>
           <ThemedView style={[styles.card, styles.modal]}>
-            <ThemedText type="subtitle">{form.id === null ? 'New Cycle' : 'Edit Cycle'}</ThemedText>
 
-            <View style={styles.fieldGroup}>
-              <ThemedText type="small" themeColor="textSecondary">Start Date</ThemedText>
-              <TextInput
-                style={[styles.input, { color: theme.text, borderColor: theme.backgroundSelected, backgroundColor: theme.backgroundElement }]}
-                placeholderTextColor={theme.textSecondary}
-                placeholder="YYYY-MM-DD"
-                value={form.startDate}
-                onChangeText={startDate => updateForm({ startDate })}
-                maxLength={10}
-                autoCorrect={false}
-                keyboardType="numbers-and-punctuation"
-              />
-            </View>
+            {pickerTarget !== null ? (
+              <>
+                <ThemedText type="subtitle">
+                  {pickerTarget === 'start' ? 'Select Start Date' : 'Select End Date'}
+                </ThemedText>
+                <Calendar
+                  theme={calendarTheme}
+                  current={(pickerTarget === 'start' ? form.startDate : form.endDate) || today}
+                  onDayPress={onPickDate}
+                  markedDates={(() => {
+                    const val = pickerTarget === 'start' ? form.startDate : form.endDate;
+                    return val ? { [val]: { selected: true, selectedColor: theme.dateRegistered } } : {};
+                  })()}
+                />
+                <ThemedButton label="← Back" type="ghost" onPress={() => setPickerTarget(null)} />
+              </>
+            ) : (
+              <>
+                <ThemedText type="subtitle">{form.id === null ? 'New Cycle' : 'Edit Cycle'}</ThemedText>
 
-            <View style={styles.fieldGroup}>
-              <ThemedText type="small" themeColor="textSecondary">End Date (optional)</ThemedText>
-              <TextInput
-                style={[styles.input, { color: theme.text, borderColor: theme.backgroundSelected, backgroundColor: theme.backgroundElement }]}
-                placeholderTextColor={theme.textSecondary}
-                placeholder="YYYY-MM-DD"
-                value={form.endDate}
-                onChangeText={endDate => updateForm({ endDate })}
-                maxLength={10}
-                autoCorrect={false}
-                keyboardType="numbers-and-punctuation"
-              />
-            </View>
+                <View style={styles.fieldGroup}>
+                  <ThemedText type="small" themeColor="textSecondary">Start Date</ThemedText>
+                  <View style={styles.inputRow}>
+                    <TextInput
+                      style={[styles.input, styles.flex1, { color: theme.text, borderColor: theme.backgroundSelected, backgroundColor: theme.backgroundElement }]}
+                      placeholderTextColor={theme.textSecondary}
+                      placeholder="YYYY-MM-DD"
+                      value={form.startDate}
+                      onChangeText={startDate => updateForm({ startDate })}
+                      maxLength={10}
+                      autoCorrect={false}
+                      keyboardType="numbers-and-punctuation"
+                    />
+                    <Pressable
+                      onPress={() => setPickerTarget('start')}
+                      style={({ pressed }) => [styles.iconButton, { borderColor: theme.backgroundSelected, backgroundColor: theme.backgroundElement, opacity: pressed ? 0.6 : 1 }]}
+                    >
+                      <SymbolView
+                        name={{ ios: 'calendar', android: 'calendar_month', web: 'calendar_month' }}
+                        size={20}
+                        tintColor={theme.dateRegistered}
+                      />
+                    </Pressable>
+                  </View>
+                </View>
 
-            <View style={styles.fieldGroup}>
-              <ThemedText type="small" themeColor="textSecondary">Notes (optional)</ThemedText>
-              <TextInput
-                style={[styles.input, styles.notesInput, { color: theme.text, borderColor: theme.backgroundSelected, backgroundColor: theme.backgroundElement }]}
-                placeholderTextColor={theme.textSecondary}
-                placeholder="How are you feeling?"
-                value={form.notes}
-                onChangeText={notes => updateForm({ notes })}
-                multiline
-              />
-            </View>
+                <View style={styles.fieldGroup}>
+                  <ThemedText type="small" themeColor="textSecondary">End Date (optional)</ThemedText>
+                  <View style={styles.inputRow}>
+                    <TextInput
+                      style={[styles.input, styles.flex1, { color: theme.text, borderColor: theme.backgroundSelected, backgroundColor: theme.backgroundElement }]}
+                      placeholderTextColor={theme.textSecondary}
+                      placeholder="YYYY-MM-DD"
+                      value={form.endDate}
+                      onChangeText={endDate => updateForm({ endDate })}
+                      maxLength={10}
+                      autoCorrect={false}
+                      keyboardType="numbers-and-punctuation"
+                    />
+                    <Pressable
+                      onPress={() => setPickerTarget('end')}
+                      style={({ pressed }) => [styles.iconButton, { borderColor: theme.backgroundSelected, backgroundColor: theme.backgroundElement, opacity: pressed ? 0.6 : 1 }]}
+                    >
+                      <SymbolView
+                        name={{ ios: 'calendar', android: 'calendar_month', web: 'calendar_month' }}
+                        size={20}
+                        tintColor={theme.dateRegistered}
+                      />
+                    </Pressable>
+                  </View>
+                </View>
 
-            {formError !== null && (
-              <View style={styles.errorBox}>
-                <Text style={styles.errorText}>{formError}</Text>
-              </View>
+                <View style={styles.fieldGroup}>
+                  <ThemedText type="small" themeColor="textSecondary">Flow (optional)</ThemedText>
+                  <FlowPicker
+                    value={form.flow}
+                    onChange={flow => updateForm({ flow })}
+                    activeColor={theme.dateRegistered}
+                  />
+                </View>
+
+                <View style={styles.fieldGroup}>
+                  <ThemedText type="small" themeColor="textSecondary">Pain types (optional)</ThemedText>
+                  <PainChips
+                    value={form.painTypes}
+                    onChange={painTypes => updateForm({ painTypes })}
+                    activeColor={theme.dateRegistered}
+                    inactiveColor={theme.textSecondary}
+                  />
+                </View>
+
+                <View style={styles.fieldGroup}>
+                  <ThemedText type="small" themeColor="textSecondary">Notes (optional)</ThemedText>
+                  <TextInput
+                    style={[styles.input, styles.notesInput, { color: theme.text, borderColor: theme.backgroundSelected, backgroundColor: theme.backgroundElement }]}
+                    placeholderTextColor={theme.textSecondary}
+                    placeholder="How are you feeling?"
+                    value={form.notes}
+                    onChangeText={notes => updateForm({ notes })}
+                    multiline
+                  />
+                </View>
+
+                {formError !== null && (
+                  <View style={styles.errorBox}>
+                    <Text style={styles.errorText}>{formError}</Text>
+                  </View>
+                )}
+
+                <View style={styles.modalActions}>
+                  <ThemedButton label="Cancel" type="ghost" style={styles.flex1} onPress={() => setModalVisible(false)} />
+                  <ThemedButton label={form.id === null ? 'Add' : 'Save'} type="primary" style={styles.flex1} onPress={saveForm} />
+                </View>
+              </>
             )}
 
-            <View style={styles.modalActions}>
-              <ThemedButton label="Cancel" type="ghost" style={styles.flex1} onPress={() => setModalVisible(false)} />
-              <ThemedButton label={form.id === null ? 'Add' : 'Save'} type="primary" style={styles.flex1} onPress={saveForm} />
-            </View>
           </ThemedView>
         </View>
       </Modal>
@@ -657,4 +810,22 @@ const styles = StyleSheet.create({
     gap: 8,
     marginTop: 12,
   },
-});
+  inputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  iconButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 8,
+    borderWidth: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  pickerModal: {
+    width: '100%',
+    maxWidth: 400,
+    padding: 24,
+    gap: 12,
+  },});

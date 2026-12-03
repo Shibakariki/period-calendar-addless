@@ -48,7 +48,15 @@ export async function recreateCyclesTable(): Promise<void> {
     await ensureCyclesTable(db);
     await db.execAsync('PRAGMA user_version = 1;');
   }
-  // Futur : if (version < 2) { ALTER TABLE ...; PRAGMA user_version = 2; }
+  if (version < 2) {
+    await db.execAsync('ALTER TABLE cycles ADD COLUMN flow INTEGER;');
+    await db.execAsync('PRAGMA user_version = 2;');
+  }
+  if (version < 3) {
+    await db.execAsync('ALTER TABLE cycles ADD COLUMN pain_types TEXT;');
+    await db.execAsync('PRAGMA user_version = 3;');
+  }
+  // Futur : if (version < 4) { ... }
 
   return db;
 }
